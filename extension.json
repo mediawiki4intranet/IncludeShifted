@@ -1,0 +1,23 @@
+{
+    "name": "IncludeShifted",
+    "version": "4.1.0",
+    "author": "Custom Port",
+    "description": "Adaptive header shifting for standard transclusions.",
+    "type": "parserhook",
+    "requires": {
+        "MediaWiki": ">= 1.39.0"
+    },
+    "AutoloadClasses": {
+        "IncludeShifted\\Hooks": "includes/Hooks.php"
+    },
+    "Hooks": {
+        "ParserBeforeInternalParse": "IncludeShifted\\Hooks::onParserBeforeInternalParse",
+        "ParserAfterParse": "IncludeShifted\\Hooks::onParserAfterParse"
+    },
+    "config": {
+        "AutoHeadShift": {
+            "value": false
+        }
+    },
+    "manifest_version": 2
+}
