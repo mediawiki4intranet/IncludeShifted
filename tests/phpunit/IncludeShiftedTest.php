@@ -38,6 +38,13 @@ class IncludeShiftedTest extends MediaWikiIntegrationTestCase {
             'TestingShift01',
             "{{#vardefine:auto_shift|1}}\n\n\n== Level1 Heading2 ==\n\n{{:WTF/Подстраница для включения}}\n\n1111"
         );
+
+        // --- 5. ВЫРАВНИВАНИЕ ПО САМОМУ ВЕРХНЕМУ ЗАГОЛОВКУ ВКЛЮЧАЕМОЙ СТРАНИЦЫ ---
+        $this->editPage( 'WTF/Level3', "===== Level 3 Heading 5 =====\n1111" );
+        $this->editPage(
+            'TestingAlignmentOfHeadings',
+            "== Level2 Heading2 01 ==\n\n{{:WTF/Level3}}\n\n== Level2 Heading2 02 ==\n\n2222222"
+        );
     }
 
     public function testLocalParameterShiftsHeadings() {
@@ -96,6 +103,26 @@ class IncludeShiftedTest extends MediaWikiIntegrationTestCase {
             '/<h3[^>]*>.*?Level2 Heading2 02.*?<\/h3>/',
             $html,
             'Второй включенный заголовок должен сдвигаться до h3 даже при пустых строках вокруг трансклюзии'
+        );
+    }
+
+    public function testIncludedHeadingsAlignToParentLevel() {
+        $services = $this->getServiceContainer();
+        $title = $services->getTitleFactory()->newFromText( 'TestingAlignmentOfHeadings' );
+        $page = $services->getWikiPageFactory()->newFromTitle( $title );
+
+        $parserOptions = ParserOptions::newFromAnon();
+        $html = $services->getContentRenderer()->getParserOutput( $page->getContent(), $title, null, $parserOptions )->getText();
+
+        $this->assertMatchesRegularExpression(
+            '/<h3[^>]*>.*?Level 3 Heading 5.*?<\/h3>/',
+            $html,
+            'Самый верхний заголовок включаемой страницы должен выравниваться на один уровень ниже родительского раздела'
+        );
+        $this->assertDoesNotMatchRegularExpression(
+            '/<h6[^>]*>.*?Level 3 Heading 5.*?<\/h6>/',
+            $html,
+            'Включенный заголовок не должен сохранять абсолютный уровень h5 и уезжать в h6'
         );
     }
 }

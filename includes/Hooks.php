@@ -121,6 +121,7 @@ class Hooks {
             return $cache[$titleText] = [
                 'globalEnabled' => false,
                 'links' => [],
+                'minHeadingLevel' => null,
             ];
         }
 
@@ -129,15 +130,18 @@ class Hooks {
             return $cache[$titleText] = [
                 'globalEnabled' => false,
                 'links' => [],
+                'minHeadingLevel' => null,
             ];
         }
 
         $globalEnabled = (bool)$config->get( 'AutoHeadShift' ) || self::hasGlobalTrigger( $text );
         $links = self::extractMainNamespaceTransclusions( $text );
+        $minHeadingLevel = self::extractMinHeadingLevel( $text );
 
         $cache[$titleText] = [
             'globalEnabled' => $globalEnabled,
             'links' => $links,
+            'minHeadingLevel' => $minHeadingLevel,
         ];
 
         foreach ( array_keys( $links ) as $childTitleText ) {
@@ -210,8 +214,10 @@ class Hooks {
                 $shiftStack = array_slice( $shiftStack, 0, $i + 1 );
 
                 $edgeShiftEnabled = $parentAnalysis['globalEnabled'] || !empty( $links[$headingSource]['shift'] );
+                $childAnalysis = $analysis[$headingSource] ?? [ 'minHeadingLevel' => 2 ];
+                $childMinHeadingLevel = $childAnalysis['minHeadingLevel'] ?? 2;
                 $sourceStack[] = $headingSource;
-                $shiftStack[] = $edgeShiftEnabled ? max( 0, $lastLevel - 1 ) : 0;
+                $shiftStack[] = $edgeShiftEnabled ? ( ( $lastLevel + 1 ) - $childMinHeadingLevel ) : 0;
                 return;
             }
         }
@@ -257,5 +263,14 @@ class Hooks {
         }
 
         return trim( $decoded );
+    }
+
+    private static function extractMinHeadingLevel( string $text ): ?int {
+        if ( !preg_match_all( '/^(={1,6})[^\n]*?\1[ \t]*$/m', $text, $matches ) ) {
+            return null;
+        }
+
+        $levels = array_map( static fn ( string $eqs ): int => strlen( $eqs ), $matches[1] );
+        return min( $levels );
     }
 }
