@@ -1,110 +1,244 @@
 <?php
 namespace IncludeShifted;
 
+use Config;
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Content\TextContent;
+use MediaWiki\Title\Title;
+use Wikimedia\Parsoid\Core\TOCData;
+
 class Hooks {
-    // ХУК 1: Перехватываем стандартные трансклюзии ДО их раскрытия парсером
-    public static function onParserBeforeInternalParse( $parser, &$text, $stripState ) {
-        if ( !is_string($text) ) return true;
+    private const ROOT_TITLE_KEY = 'IncludeShiftedRootTitle';
 
-        // 1. Проверяем наличие глобального триггера в статье
-        $config = \MediaWiki\MediaWikiServices::getInstance()->getMainConfig();
-        $globalAutoShift = $config->get('AutoHeadShift');
-
-        // Проверяем наличие локального триггера в статье
-        if ( preg_match( '/\{\{#vardefine:\s*auto_shift\s*\|\s*1\s*\}\}/i', $text ) || 
-             stripos( $text, '__AUTOSHIFT__' ) !== false ) {
-            $globalAutoShift = true;
+    public static function onParserAfterParse( $parser, &$text, $stripState ) {
+        if ( is_object($stripState) ) {
+            $text = $stripState->unstripBoth( $text );
         }
 
-        // 2. Ищем конструкции {{:Статья}} с поддержкой ЛЮБОЙ вложенности через PCRE рекурсию
-        if ( strpos( $text, '{{:' ) !== false ) {
-            $pattern = '/(<div class="mw-adaptive-wrapper"[^>]*>.*?<span id="mw-adapt-end-[a-z0-9]+"><\/span>\s*<\/div>)|(\{\{:\s*((?:[^{}]++|\{(?!\{)|\}(?!\})|\{\{(?3)\}\})*)\}\})/is';
-            
-            $text = preg_replace_callback( $pattern, function($m) use ($globalAutoShift) {
-                
-                // Если мы уже обернули этот кусок (защита от двойного парсинга)
-                if ( !empty($m[1]) ) {
-                    return $m[1]; 
-                }
-                
-                $fullTemplate = $m[2];
-                $innerContent = $m[3]; // Здесь теперь безопасно лежит `{{PAGENAME}}/Why` целиком!
-                
-                // Проверяем локальный параметр
-                $hasLocalShift = preg_match( '/\|\s*shift_headings\s*=\s*1\b/i', $innerContent );
-
-                if ( $globalAutoShift || $hasLocalShift ) {
-                    // Вырезаем технический параметр, чтобы он не ушел внутрь включаемой статьи
-                    if ( $hasLocalShift ) {
-                        $innerContent = preg_replace( '/\|\s*shift_headings\s*=\s*1\b\s*/i', '', $innerContent );
-                    }
-                    
-                    $id = uniqid();
-                    // Оборачиваем шаблон в уникальный div и ставим бронебойный span в конце
-                    return "\n<div class=\"mw-adaptive-wrapper\" id=\"mw-adapt-{$id}\">\n{{:{$innerContent}}}\n<span id=\"mw-adapt-end-{$id}\"></span>\n</div>\n";
-                }
-
-                return $fullTemplate; 
-            }, $text );
+        $rootTitle = $parser->getTitle();
+        if ( !$rootTitle instanceof Title ) {
+            return true;
         }
-        
+
+        $parser->getOutput()->setExtensionData( self::ROOT_TITLE_KEY, $rootTitle->getPrefixedText() );
+
         return true;
     }
 
-    // ХУК 2: Адаптивный сдвиг в готовом HTML
-    public static function onParserAfterParse( $parser, &$text, $stripState ) {
-        if ( strpos( $text, 'mw-adaptive-wrapper' ) === false ) return true;
-
-        // Ищем наши уникальные блоки от тега до невидимого span (это гарантирует точность даже при вложенных div)
-        $pattern = '/<div class="mw-adaptive-wrapper" id="mw-adapt-([a-z0-9]+)">\s*(.*?)<span id="mw-adapt-end-\1"><\/span>\s*<\/div>/is';
-        
-        while ( preg_match( $pattern, $text ) ) {
-            $text = preg_replace_callback( $pattern, function($m) use (&$text) {
-                $fullMatch = $m[0];
-                $wrapperContent = $m[2]; 
-                
-                $startPos = strpos( $text, $fullMatch ); 
-                
-                // Ищем ближайший заголовок ДО нашей трансклюзии (родитель)
-                $parentLevel = 1; 
-                if ( preg_match_all( '/<h([1-6])\b[^>]*>/i', substr( $text, 0, $startPos ), $matches ) ) {
-                    $parentLevel = (int) end( $matches[1] ); 
-                }
-
-                // Ищем самый крупный заголовок ВНУТРИ трансклюзии
-                $childLevel = 6;
-                $hasHeadings = false;
-                if ( preg_match_all( '/<h([1-6])\b[^>]*>/i', $wrapperContent, $childMatches ) ) {
-                    foreach ( $childMatches[1] as $lvl ) {
-                        $childLevel = min( $childLevel, (int)$lvl );
-                        $hasHeadings = true;
-                    }
-                }
-
-                if ( $hasHeadings ) {
-                    // Вычисляем дельту сдвига
-                    $shiftDelta = ($parentLevel + 1) - $childLevel;
-
-                    if ( $shiftDelta !== 0 ) {
-                        // 1. Сдвигаем сами теги <hN>
-                        $wrapperContent = preg_replace_callback( '/(<h)([1-6])(\b[^>]*>)(.*?)(<\/h)\2(>)/is', function($hm) use ($shiftDelta) {
-                            $newLvl = min( 6, max( 1, (int)$hm[2] + $shiftDelta ) );
-                            return $hm[1] . $newLvl . $hm[3] . $hm[4] . $hm[5] . $newLvl . $hm[6];
-                        }, $wrapperContent );
-                        
-                        // 2. Сдвигаем классы mw-headingN (для новых скинов MediaWiki)
-                        $wrapperContent = preg_replace_callback( '/(class="[^"]*mw-heading)([1-6])([^"]*")/is', function($hm) use ($shiftDelta) {
-                            $newLvl = min( 6, max( 1, (int)$hm[2] + $shiftDelta ) );
-                            return $hm[1] . $newLvl . $hm[3];
-                        }, $wrapperContent );
-                    }
-                }
-
-                // Возвращаем контент БЕЗ обертки
-                return $wrapperContent;
-            }, $text, 1 ); 
+    public static function onParserOutputPostCacheTransform( $parserOutput, &$text, &$options ): void {
+        $rootTitleText = $parserOutput->getExtensionData( self::ROOT_TITLE_KEY );
+        if ( !is_string( $rootTitleText ) || $rootTitleText === '' ) {
+            return;
         }
 
-        return true;
+        $rootTitle = Title::newFromText( $rootTitleText );
+        if ( !$rootTitle ) {
+            return;
+        }
+
+        $services = MediaWikiServices::getInstance();
+        $analysis = self::buildAnalysisGraph(
+            $rootTitle,
+            $services->getRevisionLookup(),
+            $services->getMainConfig()
+        );
+
+        $rootAnalysis = $analysis[$rootTitle->getPrefixedText()] ?? null;
+        if ( !$rootAnalysis || !$rootAnalysis['globalEnabled'] ) {
+            return;
+        }
+
+        self::adjustTOCData( $parserOutput, $rootTitle->getPrefixedText(), $analysis );
+
+        $headingPattern = '~<h([1-6])([^>]*)>(.*?)<mw:editsection page="(.*?)" section="(.*?)">(.*?)</mw:editsection>(.*?)</h\1>~is';
+        $sourceStack = [ $rootTitle->getPrefixedText() ];
+        $shiftStack = [ 0 ];
+        $lastLevel = 1;
+
+        $text = preg_replace_callback(
+            $headingPattern,
+            static function ( array $matches ) use (
+                &$sourceStack,
+                &$shiftStack,
+                &$lastLevel,
+                $rootTitle,
+                $analysis
+            ) {
+                $fullMatch = $matches[0];
+                $hLevel = (int)( $matches[1] ?? 0 );
+                $hAttr = $matches[2] ?? '';
+                $beforeEditSection = $matches[3] ?? '';
+                $headingSource = htmlspecialchars_decode( $matches[4] ?? $rootTitle->getPrefixedText() );
+                $sectionId = $matches[5] ?? '';
+                $editSectionContent = $matches[6] ?? '';
+                $afterEditSection = $matches[7] ?? '';
+
+                if ( !$hLevel ) {
+                    return $fullMatch;
+                }
+
+                self::syncStacksForHeading(
+                    $headingSource,
+                    $analysis,
+                    $sourceStack,
+                    $shiftStack,
+                    $lastLevel
+                );
+
+                $currentShift = (int)end( $shiftStack );
+                $newLevel = min( 6, max( 1, $hLevel + $currentShift ) );
+                $lastLevel = $newLevel;
+
+                return "<h{$newLevel}{$hAttr}>{$beforeEditSection}"
+                    . '<mw:editsection page="' . htmlspecialchars( $headingSource, ENT_QUOTES ) . '"'
+                    . ' section="' . htmlspecialchars( $sectionId, ENT_QUOTES ) . '">'
+                    . $editSectionContent
+                    . '</mw:editsection>'
+                    . $afterEditSection
+                    . "</h{$newLevel}>";
+            },
+            $text
+        );
+    }
+
+    private static function buildAnalysisGraph( Title $rootTitle, $revisionLookup, Config $config ): array {
+        $cache = [];
+        self::collectPageAnalysis( $rootTitle->getPrefixedText(), $revisionLookup, $config, $cache );
+        return $cache;
+    }
+
+    private static function collectPageAnalysis( string $titleText, $revisionLookup, Config $config, array &$cache ): array {
+        if ( isset( $cache[$titleText] ) ) {
+            return $cache[$titleText];
+        }
+
+        $title = Title::newFromText( $titleText );
+        if ( !$title ) {
+            return $cache[$titleText] = [
+                'globalEnabled' => false,
+                'links' => [],
+            ];
+        }
+
+        $text = self::getWikitextForTitle( $title, $revisionLookup );
+        if ( $text === null ) {
+            return $cache[$titleText] = [
+                'globalEnabled' => false,
+                'links' => [],
+            ];
+        }
+
+        $globalEnabled = (bool)$config->get( 'AutoHeadShift' ) || self::hasGlobalTrigger( $text );
+        $links = self::extractMainNamespaceTransclusions( $text );
+
+        $cache[$titleText] = [
+            'globalEnabled' => $globalEnabled,
+            'links' => $links,
+        ];
+
+        foreach ( array_keys( $links ) as $childTitleText ) {
+            self::collectPageAnalysis( $childTitleText, $revisionLookup, $config, $cache );
+        }
+
+        return $cache[$titleText];
+    }
+
+    private static function getWikitextForTitle( Title $title, $revisionLookup ): ?string {
+        $revRecord = $revisionLookup->getRevisionByTitle( $title );
+        if ( !$revRecord ) {
+            return null;
+        }
+
+        $content = $revRecord->getContent( 'main' );
+        if ( !$content instanceof TextContent ) {
+            return null;
+        }
+
+        return $content->getText();
+    }
+
+    private static function hasGlobalTrigger( string $text ): bool {
+        return preg_match( '/__AUTOSHIFT__/iu', $text ) === 1
+            || preg_match( '/\{\{\s*#vardefine\s*:\s*auto_shift\s*\|\s*1\s*}}/iu', $text ) === 1
+            || preg_match( '/\{\{\s*#vardefine\s*:\s*auto_shift\s*\|\s*(true|yes)\s*}}/iu', $text ) === 1;
+    }
+
+    private static function extractMainNamespaceTransclusions( string $text ): array {
+        $links = [];
+        if ( preg_match_all( '/\{\{\s*:([^|}{\n]+)((?:\|[^{}]*)?)}}/u', $text, $matches, PREG_SET_ORDER ) ) {
+            foreach ( $matches as $match ) {
+                $rawTitle = trim( $match[1] );
+                $title = Title::newFromText( $rawTitle );
+                if ( !$title || $title->getNamespace() !== NS_MAIN ) {
+                    continue;
+                }
+
+                $params = $match[2] ?? '';
+                $links[$title->getPrefixedText()] = [
+                    'shift' => preg_match( '/\|\s*shift_headings\s*=\s*1\b/i', $params ) === 1,
+                ];
+            }
+        }
+
+        return $links;
+    }
+
+    private static function syncStacksForHeading(
+        string $headingSource,
+        array $analysis,
+        array &$sourceStack,
+        array &$shiftStack,
+        int $lastLevel
+    ): void {
+        $stackIndex = array_search( $headingSource, $sourceStack, true );
+        if ( $stackIndex !== false ) {
+            $sourceStack = array_slice( $sourceStack, 0, $stackIndex + 1 );
+            $shiftStack = array_slice( $shiftStack, 0, $stackIndex + 1 );
+            return;
+        }
+
+        for ( $i = count( $sourceStack ) - 1; $i >= 0; $i-- ) {
+            $parentSource = $sourceStack[$i];
+            $parentAnalysis = $analysis[$parentSource] ?? [ 'globalEnabled' => false, 'links' => [] ];
+            $links = $parentAnalysis['links'] ?? [];
+            if ( isset( $links[$headingSource] ) ) {
+                $sourceStack = array_slice( $sourceStack, 0, $i + 1 );
+                $shiftStack = array_slice( $shiftStack, 0, $i + 1 );
+
+                $edgeShiftEnabled = $parentAnalysis['globalEnabled'] || !empty( $links[$headingSource]['shift'] );
+                $sourceStack[] = $headingSource;
+                $shiftStack[] = $edgeShiftEnabled ? max( 0, $lastLevel - 1 ) : 0;
+                return;
+            }
+        }
+    }
+
+    private static function adjustTOCData( $parserOutput, string $rootTitleText, array $analysis ): void {
+        $tocData = $parserOutput->getTOCData();
+        if ( !$tocData instanceof TOCData ) {
+            return;
+        }
+
+        $sourceStack = [ $rootTitleText ];
+        $shiftStack = [ 0 ];
+        $lastLevel = 1;
+        $oldLevel = 0;
+        $newTocData = new TOCData();
+
+        foreach ( $tocData->getSections() as $section ) {
+            $source = $section->fromTitle ?? $rootTitleText;
+            self::syncStacksForHeading( $source, $analysis, $sourceStack, $shiftStack, $lastLevel );
+
+            $currentShift = (int)end( $shiftStack );
+            $newLevel = min( 6, max( 1, $section->hLevel + $currentShift ) );
+            $lastLevel = $newLevel;
+
+            $newSection = clone $section;
+            $newTocData->processHeading( $oldLevel, $newLevel, $newSection );
+            $newTocData->addSection( $newSection );
+            $oldLevel = $newLevel;
+        }
+
+        $parserOutput->setTOCData( $newTocData );
     }
 }

@@ -11,7 +11,7 @@ require_once $basePath . '/maintenance/Maintenance.php';
 class MigrateHeadShift extends Maintenance {
     public function __construct() {
         parent::__construct();
-        $this->addDescription( 'Migrates <enableheadshift> tags and optionally injects auto_shift triggers.' );
+        $this->addDescription( 'Migrates <enableheadshift> tags, optionally injects auto_shift triggers, cleans up closure triggers, and fixes orphaned rev_actors.' );
         $this->addOption( 'dry-run', 'Do not save changes, just print what would be done', false, false );
         $this->addOption( 'inject-triggers', 'Inject {{#vardefine:auto_shift|1}} into parent pages', false, false );
     }
@@ -40,6 +40,54 @@ class MigrateHeadShift extends Maintenance {
         $userGroupManager->addUserToGroup( $systemUser, 'bot' );
 
         $dbr = $this->getDB( DB_PRIMARY );
+
+        // --- БЛОК ОЧИСТКИ ТРИГГЕРОВ ---
+        $triggersToDrop = [
+            'insert_category_closure_catlinks',
+            'update_category_closure_catlinks',
+            'delete_category_closure_catlinks',
+            'insert_category_closure_page',
+            'delete_category_closure_page',
+            'update_category_closure_page'
+        ];
+
+        $this->output( "\nChecking and removing problematic DB triggers...\n" );
+        foreach ( $triggersToDrop as $trigger ) {
+            if ( $isDryRun ) {
+                $this->output( "  [Dry Run] Would drop trigger: {$trigger}\n" );
+            } else {
+                try {
+                    $dbr->query( "DROP TRIGGER IF EXISTS `{$trigger}`", __METHOD__ );
+                    $this->output( "  [-] Dropped trigger (if it existed): {$trigger}\n" );
+                } catch ( \Exception $e ) {
+                    $this->output( "  [!] Error dropping trigger {$trigger}: " . $e->getMessage() . "\n" );
+                }
+            }
+        }
+        $this->output( "Trigger cleanup complete.\n" );
+        // --- КОНЕЦ БЛОКА ОЧИСТКИ ТРИГГЕРОВ ---
+
+        // --- БЛОК ИСПРАВЛЕНИЯ АНОНИМНЫХ ПРАВОК (rev_actor = 0) ---
+        $this->output( "\nChecking and fixing missing actors (rev_actor = 0)...\n" );
+        if ( $isDryRun ) {
+            $this->output( "  [Dry Run] Would run: UPDATE revision SET rev_actor = 1 WHERE rev_actor = 0\n" );
+        } else {
+            try {
+                $dbr->update(
+                    'revision',
+                    [ 'rev_actor' => 1 ], // Что ставим
+                    [ 'rev_actor' => 0 ], // Условие WHERE
+                    __METHOD__
+                );
+                $affected = $dbr->affectedRows();
+                $this->output( "  [+] Fixed {$affected} revisions with rev_actor = 0 (set to 1).\n" );
+            } catch ( \Exception $e ) {
+                $this->output( "  [!] Error fixing rev_actor: " . $e->getMessage() . "\n" );
+            }
+        }
+        $this->output( "Actor fix complete.\n\n" );
+        // --- КОНЕЦ БЛОКА ИСПРАВЛЕНИЯ АНОНИМНЫХ ПРАВОК ---
+
         $res = $dbr->select( 
             'page', 
             ['page_id'], 
