@@ -28,6 +28,16 @@ class IncludeShiftedTest extends MediaWikiIntegrationTestCase {
         $this->editPage( 'WTF/IncludedLevel1', "== IncludedLevel1 ==\n{{:WTF/IncludedLevel2}}" );
         // Добавляем триггер auto_shift на самый верхний уровень, чтобы тест точно сработал
         $this->editPage( 'TestShift', "{{#vardefine:auto_shift|1}}\n== TopLevel2 ==\n{{:WTF/IncludedLevel1}}" );
+
+        // --- 4. КЕЙС С ПУСТЫМИ СТРОКАМИ ВОКРУГ ТРАНСКЛЮЗИИ ---
+        $this->editPage(
+            'WTF/Подстраница для включения',
+            "== Level2 Heading2 01 ==\n\n1111111\n\n== Level2 Heading2 02 ==\n\n2222222"
+        );
+        $this->editPage(
+            'TestingShift01',
+            "{{#vardefine:auto_shift|1}}\n\n\n== Level1 Heading2 ==\n\n{{:WTF/Подстраница для включения}}\n\n1111"
+        );
     }
 
     public function testLocalParameterShiftsHeadings() {
@@ -67,5 +77,25 @@ class IncludeShiftedTest extends MediaWikiIntegrationTestCase {
         
         // А Level2Heading2 должен сдвинуться относительно IncludedLevel1 и стать <h4>
         $this->assertMatchesRegularExpression( '/<h4[^>]*>.*?Level2Heading2.*?<\/h4>/', $html, 'Уровень 3 (Level2Heading2) должен стать h4 (сдвиг +2)' );
+    }
+
+    public function testShiftWithBlankLinesAroundTransclusion() {
+        $services = $this->getServiceContainer();
+        $title = $services->getTitleFactory()->newFromText( 'TestingShift01' );
+        $page = $services->getWikiPageFactory()->newFromTitle( $title );
+
+        $parserOptions = ParserOptions::newFromAnon();
+        $html = $services->getContentRenderer()->getParserOutput( $page->getContent(), $title, null, $parserOptions )->getText();
+
+        $this->assertMatchesRegularExpression(
+            '/<h3[^>]*>.*?Level2 Heading2 01.*?<\/h3>/',
+            $html,
+            'Первый включенный заголовок должен сдвигаться до h3 даже при пустых строках вокруг трансклюзии'
+        );
+        $this->assertMatchesRegularExpression(
+            '/<h3[^>]*>.*?Level2 Heading2 02.*?<\/h3>/',
+            $html,
+            'Второй включенный заголовок должен сдвигаться до h3 даже при пустых строках вокруг трансклюзии'
+        );
     }
 }

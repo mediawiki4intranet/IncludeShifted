@@ -20,7 +20,10 @@ class Hooks {
             return true;
         }
 
-        $parser->getOutput()->setExtensionData( self::ROOT_TITLE_KEY, $rootTitle->getPrefixedText() );
+        $parser->getOutput()->setExtensionData(
+            self::ROOT_TITLE_KEY,
+            self::normalizeTitleText( $rootTitle->getPrefixedText() )
+        );
 
         return true;
     }
@@ -68,7 +71,7 @@ class Hooks {
                 $hLevel = (int)( $matches[1] ?? 0 );
                 $hAttr = $matches[2] ?? '';
                 $beforeEditSection = $matches[3] ?? '';
-                $headingSource = htmlspecialchars_decode( $matches[4] ?? $rootTitle->getPrefixedText() );
+                $headingSource = self::normalizeTitleText( $matches[4] ?? $rootTitle->getPrefixedText() );
                 $sectionId = $matches[5] ?? '';
                 $editSectionContent = $matches[6] ?? '';
                 $afterEditSection = $matches[7] ?? '';
@@ -103,11 +106,12 @@ class Hooks {
 
     private static function buildAnalysisGraph( Title $rootTitle, $revisionLookup, Config $config ): array {
         $cache = [];
-        self::collectPageAnalysis( $rootTitle->getPrefixedText(), $revisionLookup, $config, $cache );
+        self::collectPageAnalysis( self::normalizeTitleText( $rootTitle->getPrefixedText() ), $revisionLookup, $config, $cache );
         return $cache;
     }
 
     private static function collectPageAnalysis( string $titleText, $revisionLookup, Config $config, array &$cache ): array {
+        $titleText = self::normalizeTitleText( $titleText );
         if ( isset( $cache[$titleText] ) ) {
             return $cache[$titleText];
         }
@@ -174,7 +178,7 @@ class Hooks {
                 }
 
                 $params = $match[2] ?? '';
-                $links[$title->getPrefixedText()] = [
+                $links[self::normalizeTitleText( $title->getPrefixedText() )] = [
                     'shift' => preg_match( '/\|\s*shift_headings\s*=\s*1\b/i', $params ) === 1,
                 ];
             }
@@ -219,14 +223,14 @@ class Hooks {
             return;
         }
 
-        $sourceStack = [ $rootTitleText ];
+        $sourceStack = [ self::normalizeTitleText( $rootTitleText ) ];
         $shiftStack = [ 0 ];
         $lastLevel = 1;
         $oldLevel = 0;
         $newTocData = new TOCData();
 
         foreach ( $tocData->getSections() as $section ) {
-            $source = $section->fromTitle ?? $rootTitleText;
+            $source = self::normalizeTitleText( $section->fromTitle ?? $rootTitleText );
             self::syncStacksForHeading( $source, $analysis, $sourceStack, $shiftStack, $lastLevel );
 
             $currentShift = (int)end( $shiftStack );
@@ -240,5 +244,18 @@ class Hooks {
         }
 
         $parserOutput->setTOCData( $newTocData );
+    }
+
+    private static function normalizeTitleText( string $titleText ): string {
+        $decoded = htmlspecialchars_decode( $titleText, ENT_QUOTES );
+        $decoded = rawurldecode( $decoded );
+        $decoded = str_replace( '_', ' ', $decoded );
+
+        $title = Title::newFromText( $decoded );
+        if ( $title ) {
+            return $title->getPrefixedText();
+        }
+
+        return trim( $decoded );
     }
 }
